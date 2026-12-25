@@ -4,7 +4,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $service='ezgh-obs-agent-windows'
 $base=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'EZGH/ObsAgent'
 $exe=Join-Path $env:ProgramFiles 'EZGH/ObsAgent/ezgh-obs-agent-windows.exe'
-function MSI([string]$ArgsText,[string]$Log){$p=Start-Process msiexec.exe -ArgumentList "$ArgsText /qn /norestart /l*v `"$PWD/dist/$Log.log`"" -Wait -PassThru;if($p.ExitCode -notin @(0,3010)){throw "MSI failed: $($p.ExitCode); see $Log.log"}}
+function MSI([string]$ArgsText,[string]$Log){Write-Host "$(Get-Date -Format o) msiexec: $Log";$p=Start-Process msiexec.exe -ArgumentList "$ArgsText /qn /norestart /l*v `"$PWD/dist/$Log.log`"" -Wait -PassThru;if($p.ExitCode -notin @(0,3010)){throw "MSI failed: $($p.ExitCode); see $Log.log"}}
 $msi=(Resolve-Path 'dist/*0.1.1*x64*.msi').Path
 MSI "/i `"$msi`"" 'install'
 if((Get-Service $service).Status -ne 'Stopped'){throw 'Fresh installation started automatically'}
