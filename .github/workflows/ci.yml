@@ -1,4 +1,9 @@
 name: CI
+# The race-enabled tests on Linux and both Windows Servers, where the MSI is also built and
+# installed. go vet needs no Windows: the Linux job checks both operating systems' code.
+# Each job keeps its own Go cache, saved by every main commit. The runner's go downloads the
+# exact toolchain go.mod names (GOTOOLCHAIN) into the module cache.
+# -count=1: native tests read the host, which Go's test cache can't see.
 on:
   push:
     branches: [main]
@@ -7,27 +12,74 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/cache/restore@v6
         with:
-          go-version-file: go.mod
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/build.ps1
-      - run: go test -race -timeout 3m ./...
-      - run: go vet ./...
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/msi-smoke.ps1
-      - if: always() && runner.os == 'Windows'
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-linux-v1-${{ github.sha }}
+          restore-keys: go-linux-v1-
+      - run: echo "GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod)" >>"$GITHUB_ENV"
+      - run: go mod download
+      - parallel:
+          - run: go test -race -count=1 -timeout 3m ./...
+          - run: go vet ./...
+          - run: GOOS=windows go vet ./...
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-linux-v1-${{ github.sha }}
+  windows:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # D: is the runner's fast local disk.
+      GOCACHE: D:\go-build
+      GOMODCACHE: D:\go-mod
+      GOTMPDIR: D:\go-tmp
+    steps:
+      - uses: actions/checkout@v4
+      # build.ps1 installs WiX itself unless it's there.
+      - id: wix
+        background: true
+        run: dotnet tool install wix --version 5.0.2 --tool-path dist/tools
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            D:\go-build
+            D:\go-mod
+          key: go-${{ matrix.os }}-v1-${{ github.sha }}
+          restore-keys: go-${{ matrix.os }}-v1-
+      - name: go
+        shell: bash
+        run: |
+          mkdir -p "$GOTMPDIR"
+          export GOTOOLCHAIN="go$(sed -n 's/^go \([0-9.]*\).*/\1/p' go.mod)"
+          echo "GOTOOLCHAIN=$GOTOOLCHAIN" >>"$GITHUB_ENV"
+          go mod download
+      - wait: wix
+      - parallel:
+          - run: go test -race -count=1 -timeout 3m ./...
+          - name: build the MSI, install, upgrade, repair and remove it
+            shell: pwsh
+            run: |
+              ./scripts/build.ps1
+              ./scripts/msi-smoke.ps1
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-development-${{ matrix.os }}
@@ -37,3 +89,10 @@ jobs:
             dist/*.json
             dist/SHA256SUMS
             dist/*.log
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: |
+            D:\go-build
+            D:\go-mod
+          key: go-${{ matrix.os }}-v1-${{ github.sha }}
